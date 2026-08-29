@@ -1,3 +1,11 @@
+# OPERATING INSTRUCTIONS
+
+This code repository is used as a reference only. It should be used to provide answer to questions about the koog framework and how to use it in Kotlin applications.
+
+The following directories should be searched first to find answers to questions:
+ - **docs** : This directory contains Koog documentation as well as examples of how to use Koog in Kotlin projects.
+ - **examples** : This directory contains examples of how to use Koog in Kotlin projects.
+
 # Koog AI Agent Framework
 
 Koog is a Kotlin multiplatform framework for building AI agents with graph-based workflows.
