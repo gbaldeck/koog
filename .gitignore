@@ -17,6 +17,8 @@ docs/docs-code-snippets/*.java
 !/.claude/skills/
 /.junie/memory
 
+/reference
+
 # Logs
 /.taskmaster
 logs

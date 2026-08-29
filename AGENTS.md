@@ -6,6 +6,8 @@ The following directories should be searched first to find answers to questions:
  - **docs** : This directory contains Koog documentation as well as examples of how to use Koog in Kotlin projects.
  - **examples** : This directory contains examples of how to use Koog in Kotlin projects.
 
+**IMPORTANT** : When you are asked a question, always write the answer in markdown format and place the file in the **reference** folder. If the reference folder in the root fo the project does not exist then create it.
+
 # Koog AI Agent Framework
 
 Koog is a Kotlin multiplatform framework for building AI agents with graph-based workflows.
