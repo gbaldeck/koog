@@ -1,12 +1,12 @@
 # OPERATING INSTRUCTIONS
 
-This code repository is used as a reference only. It should be used to provide answer to questions about the koog framework and how to use it in Kotlin applications.
+This code repository is used as a reference only. It should be used to provide answers to questions about the koog framework and how to use it in Kotlin applications. Focus on Kotlin only, there is no need to include Java examples.
 
 The following directories should be searched first to find answers to questions:
  - **docs** : This directory contains Koog documentation as well as examples of how to use Koog in Kotlin projects.
  - **examples** : This directory contains examples of how to use Koog in Kotlin projects.
 
-**IMPORTANT** : When you are asked a question, always write the answer in markdown format and place the file in the **reference** folder. If the reference folder in the root fo the project does not exist then create it.
+**IMPORTANT** : When you are asked a question, always write the answer in markdown format and place the file in the **reference** folder. If the reference folder in the root of the project does not exist then create it.
 
 # Koog AI Agent Framework
 

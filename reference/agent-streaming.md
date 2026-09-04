@@ -730,3 +730,500 @@ See Section 6 above.
 | Streaming agent example | `examples/simple-examples/.../streaming/StreamingAgentWithTools.kt` |
 | Compose demo app | `examples/demo-compose-app/commonApp/.../screens/agentdemo/` |
 | Streaming API docs | `docs/docs/streaming-api.md` |
+
+---
+
+## 12. Designing a Sealed Interface of Messages for Streaming
+
+When building a chat application with streaming support, you need a message type system that captures:
+
+1. **User input** — what the user typed
+2. **All streaming message types from the LLM** — text deltas, reasoning, tool calls, and the final complete message
+3. **The final/terminal message** — the collapsed, complete assistant response
+
+This section explores how to design this sealed interface, how it integrates with the streaming event handler and `agent.run()`, and compares the two main approaches: **graph nodes** versus **streaming event handling**.
+
+### 12.1 The Two Type Hierarchies in Koog
+
+Koog already provides two sealed hierarchies that are relevant to streaming:
+
+**`StreamFrame`** (from `prompt-model`) represents the raw streaming protocol — the frame-by-frame output from the LLM:
+
+```
+StreamFrame
+├── DeltaFrame (incremental/partial)
+│   ├── TextDelta(text, index)
+│   ├── ReasoningDelta(id, text, summary, index)
+│   └── ToolCallDelta(id, name, content, index)
+├── CompleteFrame (full content)
+│   ├── TextComplete(text, index)
+│   ├── ReasoningComplete(id, content, summary, encrypted, index)
+│   └── ToolCallComplete(id, name, content, index)
+└── End(finishReason, metaInfo)
+```
+
+**`Message`** (from `prompt-model`) represents the conversational protocol — the typed messages exchanged between user and assistant:
+
+```
+Message
+├── System(parts: List<MessagePart.Text>, metaInfo: RequestMetaInfo)
+├── User(parts: List<MessagePart.RequestPart>, metaInfo: RequestMetaInfo)
+└── Assistant(parts: List<MessagePart.ResponsePart>, metaInfo: ResponseMetaInfo, finishReason)
+```
+
+The bridge between them is `Iterable<StreamFrame>.toMessageResponse()` which collapses complete frames into a `Message.Assistant`, and `Message.Assistant.toStreamFrames()` which does the reverse.
+
+### 12.2 Designing a UI Message Sealed Interface
+
+For a chat UI, you typically want a sealed interface that unifies user input with all the LLM message types. Here's the recommended design:
+
+```kotlin
+sealed class ChatMessage {
+    /** User input — what the user typed */
+    data class UserInput(val text: String, val timestamp: Instant = Clock.System.now()) : ChatMessage()
+
+    /** Incremental text arriving from the LLM stream */
+    data class TextDelta(val text: String) : ChatMessage()
+
+    /** Incremental reasoning (Chain-of-Thought) arriving from the LLM stream */
+    data class ReasoningDelta(val text: String?, val summary: String?) : ChatMessage()
+
+    /** Partial tool call being constructed by the LLM */
+    data class ToolCallDelta(val name: String?, val content: String?) : ChatMessage()
+
+    /** The final, complete assistant message — captures the full response */
+    data class AssistantComplete(
+        val parts: List<MessagePart.ResponsePart>,
+        val finishReason: String?,
+        val metaInfo: ResponseMetaInfo
+    ) : ChatMessage()
+
+    /** Error during streaming */
+    data class Error(val message: String) : ChatMessage()
+}
+```
+
+This design has a key property: **`AssistantComplete` serves as the final message**. It wraps the `Message.Assistant` parts directly, giving you access to text, reasoning, and tool calls in a single terminal type.
+
+### 12.3 Approach A: Using the Streaming Event Handler
+
+The event handler approach intercepts frames as they flow through the agent's `ContextualPromptExecutor`. It's declarative and doesn't require modifying the strategy graph.
+
+#### How It Works
+
+When you use `nodeLLMRequestStreaming()` in your strategy, the node internally calls `requestStreaming()` on the `ContextualPromptExecutor`. This method wraps the raw `Flow<StreamFrame>` with `.onEach { frame -> pipeline.onLLMStreamingFrameReceived(...) }`, which fires the event handler callbacks.
+
+The flow is:
+1. `agent.run(input)` starts the strategy graph
+2. The `nodeLLMRequestStreaming` node executes, calling `llm.writeSession { requestLLMStreaming() }`
+3. Each `StreamFrame` emitted triggers `onLLMStreamingFrameReceived`
+4. When the flow completes, `onLLMStreamingCompleted` fires
+5. If an error occurs, `onLLMStreamingFailed` fires
+
+#### Implementation Pattern
+
+```kotlin
+val agent = AIAgent(
+    promptExecutor = executor,
+    strategy = streamingWithToolsStrategy(),
+    installFeatures = {
+        handleEvents {
+            onLLMStreamingFrameReceived { ctx ->
+                val frame = ctx.streamFrame
+                val chatMsg: ChatMessage = when (frame) {
+                    is StreamFrame.TextDelta -> ChatMessage.TextDelta(frame.text)
+                    is StreamFrame.ReasoningDelta -> ChatMessage.ReasoningDelta(frame.text, frame.summary)
+                    is StreamFrame.ToolCallDelta -> ChatMessage.ToolCallDelta(frame.name, frame.content)
+                    is StreamFrame.End -> {
+                        // Convert the accumulated frames to the final message
+                        ChatMessage.AssistantComplete(/* from accumulated state */)
+                    }
+                    else -> null
+                }
+                chatMsg?.let { updateUI(it) }
+            }
+            onLLMStreamingFailed { ctx ->
+                updateUI(ChatMessage.Error(ctx.error.message ?: "Streaming failed"))
+            }
+        }
+    }
+)
+
+// In your ViewModel:
+val result = agent.run(userInput)
+// result is the strategy output (e.g., a String or Message.Assistant)
+// Use it to create the final ChatMessage.AssistantComplete
+```
+
+#### Mapping StreamFrame to ChatMessage
+
+| StreamFrame | ChatMessage | When |
+|---|---|---|
+| `TextDelta` | `TextDelta` | As text streams in |
+| `ReasoningDelta` | `ReasoningDelta` | As reasoning streams in |
+| `ToolCallDelta` | `ToolCallDelta` | As tool args build |
+| `TextComplete` | (skip, use for accumulation) | After all text deltas |
+| `ToolCallComplete` | (skip, use for accumulation) | After all tool deltas |
+| `ReasoningComplete` | (skip, use for accumulation) | After all reasoning deltas |
+| `End` | `AssistantComplete` | Stream finished |
+
+**Important**: The event handler sees individual frames, not the accumulated result. To get the final `AssistantComplete`, you need to either:
+- Accumulate state across frames and build the final message on `End`
+- Use the `agent.run()` return value, which is the collapsed `Message.Assistant`
+
+#### Pros of Event Handler Approach
+
+- **Non-invasive**: No changes to the strategy graph needed
+- **Declarative**: Clean DSL syntax with `handleEvents { onLLMStreamingFrameReceived { ... } }`
+- **Works with any strategy**: Compatible with both streaming and non-streaming strategies
+- **Lifecycle hooks**: Four distinct events (Starting, FrameReceived, Failed, Completed) give full lifecycle coverage
+- **Decoupled from graph logic**: UI updates don't affect the execution flow
+- **Multiple listeners**: You can stack handlers; each new handler chains after the previous one
+
+#### Cons of Event Handler Approach
+
+- **No access to accumulated state**: Each frame event is independent; you must maintain your own accumulator
+- **Final message requires extra work**: The `End` frame doesn't contain the accumulated text; you need to build it yourself or rely on `agent.run()`'s return value
+- **Timing gap**: There's a gap between `onLLMStreamingCompleted` and when `agent.run()` returns. The final `AssistantComplete` is best created from the `run()` return value, not from the event handler
+- **No user input in events**: User input is the strategy input, not part of the streaming events; you must add it separately
+
+### 12.4 Approach B: Using Graph Nodes with Custom Message Types
+
+The graph node approach transforms the `Flow<StreamFrame>` directly into your `ChatMessage` type within the strategy graph.
+
+#### How It Works
+
+You create a custom node that takes the streaming `Flow<StreamFrame>` and maps each frame to a `ChatMessage`, then collects them into a `Flow<ChatMessage>` or a `List<ChatMessage>`.
+
+```kotlin
+val strategy = strategy<String, Flow<ChatMessage>>("chat-streaming") {
+    val streamByFrames by nodeLLMRequestStreaming<String, Flow<ChatMessage>> { frameFlow ->
+        frameFlow.map { frame ->
+            when (frame) {
+                is StreamFrame.TextDelta -> ChatMessage.TextDelta(frame.text)
+                is StreamFrame.ReasoningDelta -> ChatMessage.ReasoningDelta(frame.text, frame.summary)
+                is StreamFrame.ToolCallDelta -> ChatMessage.ToolCallDelta(frame.name, frame.content)
+                is StreamFrame.TextComplete -> ChatMessage.TextDelta(frame.text) // or skip
+                is StreamFrame.ToolCallComplete -> ChatMessage.ToolCallDelta(frame.name, frame.content) // or skip
+                is StreamFrame.ReasoningComplete -> ChatMessage.ReasoningDelta(null, null) // or skip
+                is StreamFrame.End -> {
+                    // Build final message from accumulated complete frames
+                    // This is tricky because we don't have accumulation here
+                    ChatMessage.TextDelta("") // placeholder
+                }
+            }
+        }
+    }
+
+    edge(nodeStart forwardTo streamByFrames)
+    edge(streamByFrames forwardTo nodeFinish)
+}
+```
+
+#### Advanced: Accumulating State in a Custom Node
+
+For a more complete approach that captures the final message:
+
+```kotlin
+val strategy = strategy<String, List<ChatMessage>>("chat-with-final") {
+    val streamAndCollect by node<String, List<ChatMessage>> { userInput ->
+        val messages = mutableListOf<ChatMessage>()
+        // Add user input first
+        messages.add(ChatMessage.UserInput(userInput))
+
+        val textBuilder = StringBuilder()
+        val reasoningBuilder = StringBuilder()
+
+        llm.writeSession {
+            appendPrompt { user(userInput) }
+            val frameFlow = requestLLMStreaming()
+
+            frameFlow.collect { frame ->
+                when (frame) {
+                    is StreamFrame.TextDelta -> {
+                        textBuilder.append(frame.text)
+                        messages.add(ChatMessage.TextDelta(frame.text))
+                    }
+                    is StreamFrame.ReasoningDelta -> {
+                        frame.text?.let { reasoningBuilder.append(it) }
+                        messages.add(ChatMessage.ReasoningDelta(frame.text, frame.summary))
+                    }
+                    is StreamFrame.ToolCallDelta -> {
+                        messages.add(ChatMessage.ToolCallDelta(frame.name, frame.content))
+                    }
+                    is StreamFrame.End -> {
+                        // Build the final complete message
+                        val parts = mutableListOf<MessagePart.ResponsePart>()
+                        if (textBuilder.isNotEmpty())
+                            parts.add(MessagePart.Text(textBuilder.toString()))
+                        if (reasoningBuilder.isNotEmpty())
+                            parts.add(MessagePart.Reasoning(reasoningBuilder.toString()))
+
+                        messages.add(ChatMessage.AssistantComplete(
+                            parts = parts,
+                            finishReason = frame.finishReason,
+                            metaInfo = frame.metaInfo
+                        ))
+                    }
+                    else -> {} // Skip complete frames; we build our own
+                }
+            }
+        }
+
+        messages
+    }
+
+    edge(nodeStart forwardTo streamAndCollect)
+    edge(streamAndCollect forwardTo nodeFinish)
+}
+```
+
+#### Pros of Graph Node Approach
+
+- **Full control over accumulation**: You maintain state across frames within the node
+- **Final message built naturally**: The `End` frame handler can create `AssistantComplete` with all accumulated data
+- **User input included**: The node receives the user input as its input, so `ChatMessage.UserInput` is naturally part of the flow
+- **Type-safe output**: The strategy output type is `Flow<ChatMessage>` or `List<ChatMessage>`, making downstream consumption clean
+- **Self-contained**: The streaming logic and message conversion are encapsulated in one node
+
+#### Cons of Graph Node Approach
+
+- **More verbose**: You need to write the frame-to-message mapping and accumulation logic manually
+- **Loses event handler lifecycle**: No automatic `onLLMStreamingStarting` / `onLLMStreamingCompleted` events
+- **Tied to strategy**: Changes to message types require modifying the strategy graph
+- **No automatic tool loop**: If you need tools, you must handle the tool-call loop yourself (detect `ToolCallComplete`, execute tools, send results back)
+- **Harder to combine with existing streaming nodes**: You can't easily use `nodeLLMRequestStreaming()` and also get the event handler benefits
+
+### 12.5 Approach C: Hybrid — Event Handler + Strategy Return Value (Recommended)
+
+The recommended approach combines both: use the event handler for real-time UI updates and the strategy's return value for the final message.
+
+```kotlin
+class ChatViewModel(private val agent: AIAgent<String, Message.Assistant>) : ViewModel() {
+
+    private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+
+    private val textAccumulator = StringBuilder()
+    private val reasoningAccumulator = StringBuilder()
+
+    fun sendMessage(userInput: String) {
+        // Add user message immediately
+        _messages.update { it + ChatMessage.UserInput(userInput) }
+
+        viewModelScope.launch {
+            try {
+                val assistantMessage = agent.run(userInput)
+
+                // agent.run() returns the collapsed Message.Assistant
+                // This is the definitive final message
+                _messages.update {
+                    it + ChatMessage.AssistantComplete(
+                        parts = assistantMessage.parts,
+                        finishReason = assistantMessage.finishReason,
+                        metaInfo = assistantMessage.metaInfo
+                    )
+                }
+            } catch (e: Exception) {
+                _messages.update { it + ChatMessage.Error(e.message ?: "Unknown error") }
+            } finally {
+                // Reset accumulators for next turn
+                textAccumulator.clear()
+                reasoningAccumulator.clear()
+            }
+        }
+    }
+}
+
+// Agent setup with event handler for real-time streaming:
+val agent = AIAgent(
+    promptExecutor = executor,
+    strategy = streamingWithToolsStrategy(),
+    installFeatures = {
+        handleEvents {
+            onLLMStreamingFrameReceived { ctx ->
+                when (val frame = ctx.streamFrame) {
+                    is StreamFrame.TextDelta -> {
+                        textAccumulator.append(frame.text)
+                        // Update a separate "current streaming text" state for live display
+                        updateStreamingPreview(textAccumulator.toString())
+                    }
+                    is StreamFrame.ReasoningDelta -> {
+                        frame.text?.let { reasoningAccumulator.append(it) }
+                        updateReasoningPreview(reasoningAccumulator.toString())
+                    }
+                    else -> {}
+                }
+            }
+        }
+    }
+)
+```
+
+This hybrid approach gives you:
+- **Real-time streaming** via event handlers (TextDelta → live UI updates)
+- **Accurate final message** via `agent.run()` return value (Message.Assistant → AssistantComplete)
+- **Clean separation**: Streaming UI updates are independent from the final message
+- **Tool loop support**: The strategy handles tool calls automatically; the event handler just observes
+
+### 12.6 How This Works with `agent.run()`
+
+`agent.run(input)` is the main entry point. It:
+1. Takes the input (e.g., `String` user message)
+2. Executes the strategy graph starting from `nodeStart`
+3. If the strategy uses `nodeLLMRequestStreaming()`, streaming frames flow through the `ContextualPromptExecutor`
+4. The event handler hooks fire for each frame
+5. The node transforms the stream (e.g., `toMessageResponse()`) into the output type
+6. `agent.run()` returns the final output (e.g., `Message.Assistant`)
+
+**Key insight**: The return value of `agent.run()` is the collapsed, complete result. The event handler provides incremental updates. They serve different purposes:
+
+| Aspect | `agent.run()` return value | Event handler |
+|---|---|---|
+| **Content** | Complete `Message.Assistant` with all parts | Individual `StreamFrame` objects |
+| **Timing** | After all streaming completes | Frame-by-frame, in real-time |
+| **Best for** | Final message storage, history, state | Live UI updates, progress indicators |
+| **Includes user input?** | No, only the LLM response | No, only the LLM response |
+| **Includes tool calls?** | Yes, as `MessagePart.Tool.Call` | Yes, as `ToolCallDelta`/`ToolCallComplete` |
+
+### 12.7 Complete Example: Sealed Interface with Both Approaches
+
+Here's a complete example showing the recommended hybrid pattern:
+
+```kotlin
+// 1. Define the sealed interface
+sealed class ChatMessage {
+    data class UserInput(val text: String) : ChatMessage()
+    data class StreamingPreview(val text: String, val isComplete: Boolean = false) : ChatMessage()
+    data class AssistantComplete(
+        val text: String,
+        val reasoning: String? = null,
+        val toolCalls: List<String> = emptyList(),
+        val finishReason: String? = null
+    ) : ChatMessage()
+    data class Error(val message: String) : ChatMessage()
+}
+
+// 2. Define the strategy with streaming nodes
+fun streamingWithToolsStrategy() = strategy<String, Message.Assistant>("chat") {
+    val callLLM by nodeLLMRequestStreaming().transform {
+        it.toList().toMessageResponse()
+    }
+    val sendToolResults by nodeLLMSendToolResultsStreaming().transform {
+        it.toList().toMessageResponse()
+    }
+    val executeTools by nodeExecuteTools(parallel = true)
+
+    edge(nodeStart forwardTo callLLM)
+    edge(callLLM forwardTo executeTools onToolCalls { true })
+    edge(executeTools forwardTo sendToolResults)
+    edge(sendToolResults forwardTo executeTools onToolCalls { true })
+    edge(sendToolResults forwardTo nodeFinish onTextMessage { true })
+    edge(callLLM forwardTo nodeFinish onTextMessage { true })
+}
+
+// 3. Set up the agent with event handler
+val agent = AIAgent(
+    promptExecutor = executor,
+    strategy = streamingWithToolsStrategy(),
+    toolRegistry = toolRegistry,
+    installFeatures = {
+        handleEvents {
+            onLLMStreamingFrameReceived { ctx ->
+                when (val frame = ctx.streamFrame) {
+                    is StreamFrame.TextDelta -> updateStreamingPreview(frame.text)
+                    is StreamFrame.ReasoningDelta -> updateReasoningPreview(frame.text)
+                    else -> {}
+                }
+            }
+        }
+    }
+)
+
+// 4. Use in ViewModel
+class ChatViewModel(private val agent: AIAgent<String, Message.Assistant>) : ViewModel() {
+    private val _uiState = MutableStateFlow(ChatUiState())
+    val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+    private val streamingText = StringBuilder()
+    private var streamingMessageIndex = -1
+
+    fun sendMessage(input: String) {
+        _uiState.update {
+            it.copy(
+                messages = it.messages + ChatMessage.UserInput(input),
+                isLoading = true
+            )
+        }
+        streamingMessageIndex = _uiState.value.messages.size
+        viewModelScope.launch { runAgent(input) }
+    }
+
+    private suspend fun runAgent(input: String) {
+        try {
+            val assistant = agent.run(input)
+            // Replace streaming preview with final complete message
+            _uiState.update { state ->
+                val msgs = state.messages.toMutableList()
+                if (streamingMessageIndex < msgs.size)
+                    msgs[streamingMessageIndex] = ChatMessage.AssistantComplete(
+                        text = assistant.textContent(),
+                        reasoning = assistant.parts.filterIsInstance<MessagePart.Reasoning>()
+                            .firstOrNull()?.content?.joinToString(""),
+                        toolCalls = assistant.parts.filterIsInstance<MessagePart.Tool.Call>()
+                            .map { "${it.tool}(${it.args})" },
+                        finishReason = assistant.finishReason
+                    )
+                state.copy(messages = msgs, isLoading = false)
+            }
+        } catch (e: Exception) {
+            _uiState.update {
+                it.copy(
+                    messages = it.messages + ChatMessage.Error(e.message ?: "Error"),
+                    isLoading = false
+                )
+            }
+        }
+        streamingText.clear()
+    }
+
+    private fun updateStreamingPreview(text: String) {
+        streamingText.append(text)
+        _uiState.update { state ->
+            val msgs = state.messages.toMutableList()
+            if (streamingMessageIndex < msgs.size)
+                msgs[streamingMessageIndex] = ChatMessage.StreamingPreview(streamingText.toString(), false)
+            state.copy(messages = msgs)
+        }
+    }
+}
+```
+
+### 12.8 Approach Comparison Summary
+
+| Criteria | Event Handler Only | Graph Nodes Only | Hybrid (Recommended) |
+|---|---|---|---|
+| **Real-time streaming** | ✓ Frame-by-frame events | ✓ Custom node mapping | ✓ Event handler for deltas |
+| **Final message accuracy** | ✗ Must accumulate manually | ✓ Built in node | ✓ From `agent.run()` return |
+| **User input capture** | ✗ Add separately | ✓ Node input | ✓ ViewModel adds it |
+| **Tool loop support** | ✓ Automatic via strategy | ✗ Manual implementation | ✓ Automatic via strategy |
+| **Lifecycle hooks** | ✓ 4 distinct events | ✗ None | ✓ Full lifecycle |
+| **Complexity** | Low | High | Medium |
+| **Best for** | Simple streaming display | Full control, custom types | Production chat apps |
+
+### 12.9 Key Design Decisions
+
+**When to use each approach:**
+
+- **Event Handler Only**: Quick prototypes, simple text streaming, when you don't need the final message as a structured type
+- **Graph Nodes Only**: When you need full control over the message pipeline, custom accumulation logic, or when the message type is deeply integrated into the strategy
+- **Hybrid**: Production chat applications that need both real-time streaming UI and accurate final message state
+
+**For the sealed interface design:**
+
+- Include `UserInput` for user messages — they come from the UI, not the LLM
+- Include `StreamingPreview` (or delta types) for real-time display
+- Include `AssistantComplete` as the terminal type — it should wrap or mirror `Message.Assistant`'s parts
+- Include `Error` for streaming failures
+- Consider including `ReasoningDelta` separately if you want to show reasoning incrementally
+- The `AssistantComplete` type should capture `finishReason` and `metaInfo` for token counts and timestamps
