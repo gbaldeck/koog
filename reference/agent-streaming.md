@@ -41,9 +41,20 @@ StreamFrame
 | `ToolCallComplete` | After all tool deltas | Executing tools, parsing JSON args |
 | `End` | Last frame in the stream | Cleanup, metadata, finish reason |
 
+> **Delta vs. Complete — don't double count.** For each response part you will typically
+> receive *both* kinds of frames: deltas as chunks arrive, then one complete frame per
+> finished part. When a provider doesn't emit completion events itself, Koog's
+> `StreamFrameFlowBuilder` (`prompt/prompt-model/.../streaming/StreamFrameFlowBuilder.kt`)
+> synthesizes the `*Complete` frames from the pending deltas. `TextComplete.text` therefore
+> equals the whole text already streamed via `TextDelta` frames. If you append to your
+> display buffer on both, every word prints twice. Use deltas for the live view and treat
+> complete frames as the authoritative per-part value (replace, never append).
+> See §4.1 for a ready-made accumulator that handles this correctly.
+
 ### 2.1 Consuming Frames Directly
 
-The most general approach — react to each frame kind:
+The most general approach — react to each frame kind. Snippets like this run inside a node
+of an agent strategy, where `llm` refers to the agent context:
 
 ```kotlin
 import ai.koog.prompt.streaming.StreamFrame
@@ -207,6 +218,7 @@ val agent = AIAgent(
         edge(sendToolResults forwardTo nodeFinish onTextMessage { true })
         edge(callLLM forwardTo nodeFinish onTextMessage { true })
     },
+    llmModel = OpenAIModels.Chat.GPT4o,
     installFeatures = {
         handleEvents {
             onLLMStreamingStarting { ctx ->
@@ -249,10 +261,183 @@ The `handleEvents` feature provides four streaming-specific hooks:
 | `onLLMStreamingFailed` | `LLMStreamingFailedContext` | If an error occurs during streaming |
 | `onLLMStreamingCompleted` | `LLMStreamingCompletedContext` | After streaming finishes normally |
 
-Each context provides `runId`, `prompt`, `model`, `context` (full `AIAgentContext`), and `executionInfo`.
-`LLMStreamingFrameReceivedContext` additionally provides `streamFrame: StreamFrame` — the actual frame data.
+Each context also provides `eventId`, `runId`, `prompt`, `model`, `context` (full `AIAgentContext`), and `executionInfo`. `LLMStreamingStartingContext` and `LLMStreamingCompletedContext` additionally provide `tools: List<ToolDescriptor>`; `LLMStreamingFailedContext` provides `error: Throwable`; and `LLMStreamingFrameReceivedContext` provides `streamFrame: StreamFrame` — the actual frame data.
 
 The feature also emits serializable event objects (`LLMStreamingStartingEvent`, `LLMStreamingFrameReceivedEvent`, etc.) for logging and tracing.
+
+### 4.1 Turning `StreamFrame` Events into Chat Messages
+
+This is the heart of a streaming chat UI: converting what you observe in
+`onLLMStreamingFrameReceived` into messages the chat can render. Four rules, all derived
+from the actual implementations (`StreamFrame.kt`, `ContextualPromptExecutor.kt`):
+
+1. **Deltas are additive; complete frames are whole parts.** Append only `TextDelta.text`
+   to a live buffer. `TextComplete.text` is the *entire* text of that part — if you use it
+   at all, use it to *replace* the buffer, never to append. Same for
+   `ReasoningComplete.content` (a `List<String>` — join it with `joinToString("")`).
+2. **The `End` frame carries no text.** It only has `finishReason` and `metaInfo`
+   (`ResponseMetaInfo`: `timestamp`, `totalTokensCount`, `inputTokensCount`,
+   `outputTokensCount`, `modelId`). The final assistant message must be built from the
+   frames you buffered — e.g. `bufferedFrames.toMessageResponse()` — or taken from the
+   return value of `agent.run()`.
+3. **The hooks fire once per streaming LLM *request*, not once per `agent.run()`.** In a
+   tool loop (`nodeLLMRequestStreaming` → `executeTools` → `nodeLLMSendToolResultsStreaming`)
+   a single `run()` produces several streams, each with its own
+   Starting/FrameReceived/Completed cycle. Scope your accumulator per stream and reset it
+   in `onLLMStreamingStarting`, otherwise text from successive loop iterations merges into
+   one chat bubble.
+4. **Parse tool arguments only on `ToolCallComplete`.** On `ToolCallDelta` the `id`,
+   `name`, and `content` fields are all nullable continuation fragments. `ToolCallComplete`
+   offers `contentJson` (throws on invalid JSON) and `contentJsonResult: Result<JsonObject>`.
+
+Frame-by-frame consumption recipe:
+
+| Frame | What to read | Chat action |
+|---|---|---|
+| `TextDelta` | `text` (non-null, incremental) | Append to live buffer → update the streaming bubble |
+| `ReasoningDelta` | `text`, `summary` — each nullable, often on separate frames | Append to a *separate* reasoning buffer → collapsible "thinking" section |
+| `ToolCallDelta` | `id`/`name`/`content` — all nullable | Optional "composing tool call…" hint; do not parse |
+| `TextComplete` | `text` = full part text | Replace/ignore — never append on top of deltas |
+| `ReasoningComplete` | `content: List<String>`, `summary: List<String>?` | Final reasoning trace (`joinToString("")`) |
+| `ToolCallComplete` | `id`, `name`, `content` (JSON string), `contentJson` | Add a tool-call chip — the only safe parse point |
+| `End` | `finishReason`, `metaInfo` (tokens, model id, timestamp) | Mark the message complete — no content here |
+
+A reusable accumulator implementing all four rules:
+
+```kotlin
+import ai.koog.prompt.message.Message
+import ai.koog.prompt.streaming.StreamFrame
+import ai.koog.prompt.streaming.toMessageResponse
+
+/** UI updates derived from one LLM streaming response. */
+sealed interface ChatUpdate {
+    data class TextChunk(val fullText: String) : ChatUpdate
+    data class ReasoningChunk(val fullReasoning: String, val fullSummary: String?) : ChatUpdate
+    data class ToolCallAdded(val id: String?, val name: String, val args: String) : ChatUpdate
+}
+
+/**
+ * Converts StreamFrame events observed in onLLMStreamingFrameReceived into
+ * chat-ready state. Use one instance per streaming session and reset it in
+ * onLLMStreamingStarting — a tool loop produces one stream per LLM request.
+ */
+class StreamingMessageAccumulator {
+    private val text = StringBuilder()
+    private val reasoning = StringBuilder()
+    private val summary = StringBuilder()
+    private val bufferedFrames = mutableListOf<StreamFrame>()
+
+    var finishReason: String? = null
+        private set
+
+    val currentText: String get() = text.toString()
+
+    fun reset() {
+        text.setLength(0); reasoning.setLength(0); summary.setLength(0)
+        bufferedFrames.clear()
+        finishReason = null
+    }
+
+    fun onFrame(frame: StreamFrame): ChatUpdate? {
+        bufferedFrames += frame
+        return when (frame) {
+            // Deltas are the live-display source of truth.
+            is StreamFrame.TextDelta -> {
+                text.append(frame.text)
+                ChatUpdate.TextChunk(text.toString())
+            }
+
+            is StreamFrame.ReasoningDelta -> {
+                frame.text?.let(reasoning::append)
+                frame.summary?.let(summary::append)
+                ChatUpdate.ReasoningChunk(
+                    fullReasoning = reasoning.toString(),
+                    fullSummary = summary.toString().ifEmpty { null },
+                )
+            }
+
+            // Partial tool args are display-only fragments; nothing reliable to emit.
+            is StreamFrame.ToolCallDelta -> null
+
+            // Complete frames carry the whole part: a safety net for providers that
+            // send no deltas. Replace — never append — and only if deltas didn't fill it.
+            is StreamFrame.TextComplete ->
+                if (text.isEmpty() && frame.text.isNotEmpty()) {
+                    text.append(frame.text)
+                    ChatUpdate.TextChunk(frame.text)
+                } else null
+
+            is StreamFrame.ReasoningComplete ->
+                if (reasoning.isEmpty()) {
+                    reasoning.append(frame.content.joinToString(""))
+                    frame.summary?.let { s -> summary.append(s.joinToString("")) }
+                    ChatUpdate.ReasoningChunk(
+                        fullReasoning = reasoning.toString(),
+                        fullSummary = summary.toString().ifEmpty { null },
+                    )
+                } else null
+
+            // The only safe point to parse tool arguments (frame.contentJson).
+            is StreamFrame.ToolCallComplete ->
+                ChatUpdate.ToolCallAdded(frame.id, frame.name, frame.content)
+
+            // No content — just record metadata for the final message.
+            is StreamFrame.End -> {
+                finishReason = frame.finishReason
+                // frame.metaInfo: totalTokensCount / inputTokensCount /
+                // outputTokensCount / modelId / timestamp
+                null
+            }
+        }
+    }
+
+    /**
+     * The complete assistant message for the finished stream, built from the
+     * buffered complete frames. (Or simply use agent.run()'s return value.)
+     */
+    fun toAssistantMessage(): Message.Assistant = bufferedFrames.toMessageResponse()
+}
+```
+
+Wiring it into the event handler (state holders are `MutableStateFlow`s owned by your
+ViewModel — the handlers are `suspend` functions running on the agent's coroutine context,
+so updating a `StateFlow` directly is fine; just don't block):
+
+```kotlin
+handleEvents {
+    val live = StreamingMessageAccumulator()
+
+    onLLMStreamingStarting {
+        live.reset() // new LLM request within the same run() — start a fresh bubble
+    }
+
+    onLLMStreamingFrameReceived { ctx ->
+        when (val update = live.onFrame(ctx.streamFrame)) {
+            is ChatUpdate.TextChunk -> streamingText.value = update.fullText
+            is ChatUpdate.ReasoningChunk -> reasoningText.value = update.fullReasoning
+            is ChatUpdate.ToolCallAdded -> toolCalls.update { it + "${update.name}(${update.args})" }
+            null -> {}
+        }
+    }
+
+    onLLMStreamingFailed { ctx ->
+        error.value = ctx.error.message ?: "Streaming failed"
+    }
+
+    onLLMStreamingCompleted {
+        // This stream is done. Either commit live.currentText as a finished bubble,
+        // or commit live.toAssistantMessage() if you want structured parts
+        // (text + reasoning + tool calls). If your strategy already returns a
+        // Message.Assistant, prefer committing agent.run()'s return value instead —
+        // pick one place to commit, not both.
+    }
+}
+```
+
+Timing note: `onLLMStreamingCompleted` fires when the frame flow finishes, slightly before
+`agent.run()` returns. If you finalize from both, deduplicate; the cleanest split is
+event handlers for the *live preview* and the `agent.run()` return value for the
+*committed* message (see §12.5).
 
 ---
 
@@ -276,6 +461,7 @@ fun Application.module() {
                     flush()
                 }
                 val result = agent.run(request)
+                println("Agent result: $result")
             }
         }
     }
@@ -306,6 +492,7 @@ fun createStreamingAgent(
         agentConfig = AIAgentConfig(
             prompt = prompt("assistant") { system { +"You are a helpful assistant." } },
             model = OpenAIModels.Chat.GPT4o,
+            maxAgentIterations = 10, // required — AIAgentConfig has no default for it
         ),
         strategy = strategy,
     )
@@ -353,24 +540,87 @@ sealed class Message {
     data class ToolCallMessage(val text: String) : Message()
     data class StreamingMessage(val text: String, val isComplete: Boolean) : Message()
 }
+
+sealed interface ChatUiEvents {
+    data class UpdateInput(val text: String) : ChatUiEvents
+    data object SendMessage : ChatUiEvents
+}
 ```
 
 The key addition for streaming is `StreamingMessage` — a mutable message type that updates as text arrives.
 
 ### 6.3 ViewModel with Streaming Support
 
+Build the agent **once**. `installFeatures` runs a single time in the agent's constructor,
+so streaming handlers must be wired at construction — not per message — and can close over
+the ViewModel's `StateFlow` directly. (Note also that the `AIAgent` interface only exposes
+`id`, `agentConfig`, `run()`, and `createSession()`; `GraphAIAgent` adds `promptExecutor`,
+`strategy`, and `toolRegistry`. There is no `config.systemPrompt` — the system prompt lives
+inside `agentConfig.prompt`. Copying an existing agent's wiring into a freshly built agent
+per message, as earlier drafts of this guide did, is both non-compiling and wasteful.)
+
 ```kotlin
-class ChatViewModel(private val agent: AIAgent<String, String>) : ViewModel() {
+class ChatViewModel(
+    promptExecutor: PromptExecutor,
+    toolRegistry: ToolRegistry,
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
-    fun onEvent(event: ChatUiEvents) {
-        viewModelScope.launch {
-            when (event) {
-                is ChatUiEvents.UpdateInput -> _uiState.update { it.copy(inputText = event.text) }
-                is ChatUiEvents.SendMessage -> sendMessage()
+    // Index of the StreamingMessage placeholder currently being filled.
+    private var streamingIndex = -1
+
+    // Built once; the streaming handlers below stay installed for the agent's
+    // whole lifetime and update this ViewModel's StateFlow directly.
+    private val agent = AIAgent(
+        promptExecutor = promptExecutor,
+        llmModel = OpenAIModels.Chat.GPT4o,
+        strategy = streamingWithToolsStrategy(), // §12.7; output type Message.Assistant
+        toolRegistry = toolRegistry,
+        systemPrompt = "You are a helpful assistant.",
+        installFeatures = {
+            handleEvents {
+                val live = StreamingMessageAccumulator() // from §4.1
+
+                onLLMStreamingStarting {
+                    // A tool loop opens one stream per LLM request — reset the
+                    // live buffer, but keep the placeholder bubble for the whole run.
+                    live.reset()
+                }
+                onLLMStreamingFrameReceived { ctx ->
+                    when (val update = live.onFrame(ctx.streamFrame)) {
+                        is ChatUpdate.TextChunk -> _uiState.update { state ->
+                            val msgs = state.messages.toMutableList()
+                            if (streamingIndex in msgs.indices)
+                                msgs[streamingIndex] = Message.StreamingMessage(update.fullText, false)
+                            state.copy(messages = msgs, currentStreamingText = update.fullText)
+                        }
+                        is ChatUpdate.ToolCallAdded -> _uiState.update {
+                            it.copy(messages = it.messages +
+                                Message.ToolCallMessage("${update.name}(${update.args})"))
+                        }
+                        is ChatUpdate.ReasoningChunk -> {
+                            // Render in a separate collapsible "thinking" section.
+                        }
+                        null -> {}
+                    }
+                }
+                onLLMStreamingFailed { ctx ->
+                    _uiState.update {
+                        it.copy(
+                            messages = it.messages + Message.ErrorMessage(ctx.error.message ?: "Error"),
+                            isLoading = false, isInputEnabled = true)
+                    }
+                }
             }
+        }
+    )
+
+    fun onEvent(event: ChatUiEvents) {
+        when (event) {
+            is ChatUiEvents.UpdateInput -> _uiState.update { it.copy(inputText = event.text) }
+            is ChatUiEvents.SendMessage -> sendMessage()
         }
     }
 
@@ -379,8 +629,8 @@ class ChatViewModel(private val agent: AIAgent<String, String>) : ViewModel() {
         if (input.isEmpty()) return
 
         // Add user message and a streaming placeholder
-        val streamingIndex = _uiState.value.messages.size
         _uiState.update {
+            streamingIndex = it.messages.size + 1
             it.copy(
                 messages = it.messages + Message.UserMessage(input) +
                     Message.StreamingMessage("", isComplete = false),
@@ -391,59 +641,25 @@ class ChatViewModel(private val agent: AIAgent<String, String>) : ViewModel() {
             )
         }
 
-        viewModelScope.launch { runAgentWithStreaming(input, streamingIndex) }
+        viewModelScope.launch { runAgent(input) }
     }
 
-    private suspend fun runAgentWithStreaming(input: String, messageIndex: Int) {
+    private suspend fun runAgent(input: String) {
         try {
-            val streamingAgent = AIAgent(
-                promptExecutor = agent.promptExecutor,
-                strategy = agent.strategy,
-                llmModel = agent.config.model,
-                systemPrompt = agent.config.systemPrompt,
-                toolRegistry = agent.toolRegistry,
-                installFeatures = {
-                    handleEvents {
-                        onLLMStreamingFrameReceived { ctx ->
-                            when (val frame = ctx.streamFrame) {
-                                is StreamFrame.TextDelta -> {
-                                    val newText = _uiState.value.currentStreamingText + frame.text
-                                    _uiState.update { state ->
-                                        val msgs = state.messages.toMutableList()
-                                        if (messageIndex < msgs.size)
-                                            msgs[messageIndex] = Message.StreamingMessage(newText, false)
-                                        state.copy(messages = msgs, currentStreamingText = newText)
-                                    }
-                                }
-                                is StreamFrame.ToolCallComplete -> {
-                                    _uiState.update {
-                                        it.copy(messages = it.messages +
-                                            Message.ToolCallMessage("${frame.name}(${frame.content})"))
-                                    }
-                                }
-                                is StreamFrame.End -> {
-                                    val finalText = _uiState.value.currentStreamingText
-                                    _uiState.update { state ->
-                                        val msgs = state.messages.toMutableList()
-                                        if (messageIndex < msgs.size)
-                                            msgs[messageIndex] = Message.StreamingMessage(finalText, true)
-                                        state.copy(messages = msgs, isLoading = false, isInputEnabled = true)
-                                    }
-                                }
-                                else -> {}
-                            }
-                        }
-                        onLLMStreamingFailed { ctx ->
-                            _uiState.update {
-                                it.copy(
-                                    messages = it.messages + Message.ErrorMessage(ctx.error.message ?: "Error"),
-                                    isLoading = false, isInputEnabled = true)
-                            }
-                        }
-                    }
-                }
-            )
-            streamingAgent.run(input)
+            // agent.run() returns the collapsed, complete Message.Assistant —
+            // the authoritative content for the committed bubble.
+            val assistant = agent.run(input)
+            _uiState.update { state ->
+                val msgs = state.messages.toMutableList()
+                if (streamingIndex in msgs.indices)
+                    msgs[streamingIndex] = Message.AgentMessage(assistant.textContent())
+                state.copy(
+                    messages = msgs,
+                    isLoading = false,
+                    isInputEnabled = true,
+                    currentStreamingText = ""
+                )
+            }
         } catch (e: Exception) {
             _uiState.update {
                 it.copy(
@@ -454,6 +670,10 @@ class ChatViewModel(private val agent: AIAgent<String, String>) : ViewModel() {
     }
 }
 ```
+
+**Multi-turn caveat:** each `agent.run()` starts from `agentConfig.prompt` with fresh
+state — conversation history does *not* persist across runs unless you install Koog's
+memory/persistence features or append prior messages to the prompt yourself.
 
 ### 6.4 Compose Screen with Streaming Display
 
@@ -601,6 +821,11 @@ fun StreamingCursor() {
 | `Iterable<StreamFrame>.toMessageResponse()` | Converts complete frames to `Message.Assistant` |
 | `Message.Assistant.toStreamFrames()` | Converts a message back to a list of `StreamFrame` objects |
 
+> Note: `docs/docs/streaming-api.md` still lists `toAssistantMessageOrNull()`,
+> `toReasoningMessageOrNull()`, `toToolCallMessages()`, and `toMessageResponses()` —
+> those helpers do **not** exist in the current codebase. `toMessageResponse()` and
+> `toStreamFrames()` (defined in `StreamFrameExt.kt`) are the real APIs.
+
 ### 7.3 Flow Builder (for testing)
 
 ```kotlin
@@ -616,6 +841,28 @@ val testStream = streamFrameFlow {
     emitEnd(finishReason = "stop")
 }
 ```
+
+For simple text-only streams there is a shortcut that produces a `Flow<StreamFrame.TextDelta>`:
+
+```kotlin
+import ai.koog.prompt.streaming.streamFrameFlowOf
+
+val deltaStream = streamFrameFlowOf("Hello ", "world")
+```
+
+`streamFrameFlowOf` plugs directly into the testing DSL's `mockLLMStream`, which is how
+streaming event handlers are unit-tested (see
+`agents/agents-features/agents-features-event-handler/src/jvmTest/.../StreamingEventHandlerTest.kt`):
+
+```kotlin
+val mockLLMApi = getMockExecutor(serializer, clock = testClock) {
+    mockLLMStream(streamFrameFlowOf("Streaming response")) onRequestContains "Test streaming"
+}
+```
+
+There is also `buildStreamFrameFlow { ... }`, a `StreamFrameFlowBuilder` that automatically
+combines chunked tool calls and emits synthesized `*Complete` frames — the same machinery
+providers use internally, useful when hand-crafting protocol-accurate test streams.
 
 ### 7.4 Incomplete Stream Detection
 
@@ -666,13 +913,18 @@ In Compose, display reasoning in a collapsible section with an expand/collapse t
 
 ```kotlin
 val strategy = strategy<String, String>("simple-stream") {
-    val stream by nodeLLMRequestStreaming<String> { it.filterTextOnly() }
-    val collect by node<Flow<String>, String> { it.collectText() }
+    // Keep the raw Flow<StreamFrame>: collectText() is defined on Flow<StreamFrame>,
+    // not on Flow<String>, so don't pre-filter with filterTextOnly() here.
+    val stream by nodeLLMRequestStreaming()
+    val collect by node<Flow<StreamFrame>, String> { it.collectText() }
     edge(nodeStart forwardTo stream)
     edge(stream forwardTo collect)
     edge(collect forwardTo nodeFinish)
 }
 ```
+
+(Equivalently, skip the middle node with an edge transformation, as the framework's own
+tests do: `edge(stream forwardTo nodeFinish transformed { it.collectText() })`.)
 
 ### Pattern B: Streaming with Tool Loop
 
@@ -728,8 +980,8 @@ See Section 6 above.
 | Streaming events | `agents/agents-core/.../feature/model/events/llmStreamingEvents.kt` |
 | Ktor streaming example | `examples/simple-examples/.../streaming/StreamingKtorServer.kt` |
 | Streaming agent example | `examples/simple-examples/.../streaming/StreamingAgentWithTools.kt` |
-| Compose demo app | `examples/demo-compose-app/commonApp/.../screens/agentdemo/` |
-| Streaming API docs | `docs/docs/streaming-api.md` |
+| Compose chat UI patterns (note: the demo app itself does **not** stream — no `StreamFrame` usage; it demonstrates the chat UI/ViewModel structure that §6 extends) | `examples/demo-compose-app/commonApp/.../screens/agentdemo/` |
+| Streaming API docs | `docs/docs/streaming-api.md` (its message-conversion helper list is stale — see §7.2 note) |
 
 ---
 
@@ -826,11 +1078,12 @@ The flow is:
 val agent = AIAgent(
     promptExecutor = executor,
     strategy = streamingWithToolsStrategy(),
+    llmModel = OpenAIModels.Chat.GPT4o, // required — every AIAgent overload needs a model or agentConfig
     installFeatures = {
         handleEvents {
             onLLMStreamingFrameReceived { ctx ->
                 val frame = ctx.streamFrame
-                val chatMsg: ChatMessage = when (frame) {
+                val chatMsg: ChatMessage? = when (frame) {
                     is StreamFrame.TextDelta -> ChatMessage.TextDelta(frame.text)
                     is StreamFrame.ReasoningDelta -> ChatMessage.ReasoningDelta(frame.text, frame.summary)
                     is StreamFrame.ToolCallDelta -> ChatMessage.ToolCallDelta(frame.name, frame.content)
@@ -868,7 +1121,7 @@ val result = agent.run(userInput)
 | `End` | `AssistantComplete` | Stream finished |
 
 **Important**: The event handler sees individual frames, not the accumulated result. To get the final `AssistantComplete`, you need to either:
-- Accumulate state across frames and build the final message on `End`
+- Accumulate state across frames and build the final message on `End` — §4.1's `StreamingMessageAccumulator` implements exactly this, including the delta/complete double-counting trap and the per-LLM-request reset that tool loops require
 - Use the `agent.run()` return value, which is the collapsed `Message.Assistant`
 
 #### Pros of Event Handler Approach
@@ -1039,8 +1292,15 @@ class ChatViewModel(private val agent: AIAgent<String, Message.Assistant>) : Vie
 val agent = AIAgent(
     promptExecutor = executor,
     strategy = streamingWithToolsStrategy(),
+    llmModel = OpenAIModels.Chat.GPT4o,
     installFeatures = {
         handleEvents {
+            // Reset the accumulators at the start of each streaming LLM request —
+            // a tool loop opens one stream per LLM request (see §4.1).
+            onLLMStreamingStarting {
+                textAccumulator.setLength(0)
+                reasoningAccumulator.setLength(0)
+            }
             onLLMStreamingFrameReceived { ctx ->
                 when (val frame = ctx.streamFrame) {
                     is StreamFrame.TextDelta -> {
@@ -1127,6 +1387,7 @@ val agent = AIAgent(
     promptExecutor = executor,
     strategy = streamingWithToolsStrategy(),
     toolRegistry = toolRegistry,
+    llmModel = OpenAIModels.Chat.GPT4o,
     installFeatures = {
         handleEvents {
             onLLMStreamingFrameReceived { ctx ->
