@@ -26,7 +26,7 @@ Add the Koog agents package to your project:
 
     ```kotlin title="build.gradle.kts"
     dependencies {
-        implementation("ai.koog:koog-agents:1.2.0")
+        implementation("ai.koog:koog-agents:1.3.0")
     }
     ```
 
@@ -34,7 +34,7 @@ Add the Koog agents package to your project:
 
     ```groovy title="build.gradle"
     dependencies {
-        implementation 'ai.koog:koog-agents:1.2.0'
+        implementation 'ai.koog:koog-agents:1.3.0'
     }
     ```
 
@@ -44,7 +44,7 @@ Add the Koog agents package to your project:
     <dependency>
         <groupId>ai.koog</groupId>
         <artifactId>koog-agents-jvm</artifactId>
-        <version>1.2.0</version>
+        <version>1.3.0</version>
     </dependency>
     ```
 
