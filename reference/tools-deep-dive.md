@@ -459,11 +459,14 @@ llm.writeSession {
 
 | Node | Purpose |
 |------|---------|
-| `nodeExecuteTool` | Executes a single tool call |
-| `nodeExecuteSingleTool` | Calls a specific tool with provided arguments |
-| `nodeExecuteMultipleTools` | Performs multiple tool calls |
-| `nodeLLMSendToolResult` | Sends tool result to LLM |
-| `nodeLLMSendMultipleToolResults` | Sends multiple results to LLM |
+| `nodeExecuteTools(parallel = false)` | Executes all tool calls from a `ToolCalls` payload (the standard loop node; `parallel = true` for parallel tool calls) |
+| `nodeExecuteSingleTool(...)` | Calls a specific tool with provided arguments |
+| `nodeLLMSendToolResults()` | Appends tool results to the prompt and calls the LLM (`ReceivedToolResults → Message.Assistant`) |
+| `nodeLLMSendToolResultsStreaming()` | Same, streaming variant (`ReceivedToolResults → Flow<StreamFrame>`) |
+
+> Verified against koog 1.3.0 source (`agents-core` dsl extension). Older names
+> like `nodeExecuteTool`, `nodeLLMSendToolResult`, `nodeExecuteMultipleTools`, and
+> `nodeLLMSendMultipleToolResults` do **not** exist in current koog.
 
 ### 9.3 Functional Agent Tool Loop
 

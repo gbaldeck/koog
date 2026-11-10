@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    "opencode-skill-creator"
+  ],
+  "mcp": {
+    "servers": {
+      "intellij": {
+        "type": "remote",
+        "url": "http://127.0.0.1:64342/stream",
+        "headers": {
+          "IJ_MCP_SERVER_PROJECT_PATH": "/Users/graham/workspace/koog"
+        }
+      }
+    }
+  }
+}

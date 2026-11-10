@@ -1,0 +1,82 @@
+[
+  {
+    "query": "Our Kotlin helpdesk bot is built on JetBrains koog and I want to show tokens as they arrive in a Compose desktop UI. Every medium article I find uses streamTokens and StreamedContent but neither resolves against 1.3. What's the actual streaming API and how do I get the frames to the UI?",
+    "should_trigger": true
+  },
+  {
+    "query": "my koog graph agent never takes the tool branch - the LLM clearly returns tool calls but the graph just goes to finish. Here's my strategy block: edge(llm forwardTo nodeFinish onTextMessage { true }) then edge(llm forwardTo tools onToolCalls { true }). can you spot what's wrong?",
+    "should_trigger": true
+  },
+  {
+    "query": "how do i point a koog agent at my local ollama at http://localhost:11434 running llama3.2:3b - I need the executor factory call and the right model constant, not the raw http client",
+    "should_trigger": true
+  },
+  {
+    "query": "we're building a koog agent in Kotlin that runs batch jobs taking hours (many LLM calls plus tool calls). If the pod gets killed we want it to resume where it stopped instead of paying for the whole run again. Does koog support that and what does it store?",
+    "should_trigger": true
+  },
+  {
+    "query": "Can you write tests for my koog graph agent that don't call OpenAI? I want canned LLM responses, a fake tool result, and a test that fails if my 'analyze' subgraph stops containing the 'callLLM' node. What's the test module setup in build.gradle.kts too?",
+    "should_trigger": true
+  },
+  {
+    "query": "i have one koog agent doing triage and i want a second specialist agent with its own tools and system prompt for billing questions. is it better to expose the billing agent as a tool or to make it a subgraph in the same strategy? need actual kotlin, our codebase is on 1.3",
+    "should_trigger": true
+  },
+  {
+    "query": "Should I write this as a functionalStrategy or a graph in koog? It's a 3-step pipeline: summarize an email, look up the order with a tool if it looks like a refund, then draft a reply. Our ops team also wants to visualize it and resume failed runs.",
+    "should_trigger": true
+  },
+  {
+    "query": "How do I plug MCP servers into my koog agent in Kotlin so their tools show up in the same ToolRegistry as my hand-written ones? There's an agents-mcp module but I can't find a worked example of wiring the client to the registry.",
+    "should_trigger": true
+  },
+  {
+    "query": "evaluating agent frameworks for a kotlin/jvm spring service - how does JetBrains koog hold up vs langchain4j agents? mostly interested in whether the graph workflows, structured output and tracing are production-ready and who's running it in prod",
+    "should_trigger": true
+  },
+  {
+    "query": "i keep getting 'Class is not abstract and does not implement onCall' when defining a custom koog tool - the tutorial i followed had object MyTool : Tool { suspend fun onCall(args: String): String }. what's the right shape for this now and how do i register it?",
+    "should_trigger": true
+  },
+  {
+    "query": "build me a ktor endpoint that proxies chat completions to OpenAI's API directly with kotlinx.serialization and streams the SSE response back using Flow - no agent framework, just the raw http client calls",
+    "should_trigger": false
+  },
+  {
+    "query": "in python langgraph how do I checkpoint my agent graph to postgres so it survives a crash - is there a built-in saver or do I write one against their BaseCheckpointSaver interface?",
+    "should_trigger": false
+  },
+  {
+    "query": "how do I register tool functions with langchain4j AiServices in our Kotlin Spring app so the model can call our order-lookup endpoint? want the @Tool annotation on a service bean",
+    "should_trigger": false
+  },
+  {
+    "query": "model our order fulfillment flow (placed -> paid -> shipped -> delivered, with cancellations from the first two states) as a type-safe state machine in Kotlin - sealed classes or a library like kstatemachine?",
+    "should_trigger": false
+  },
+  {
+    "query": "add OpenTelemetry tracing spans around our ktor microservice's request handlers using the opentelemetry javaagent, and make sure trace context propagates through coroutines into the database calls",
+    "should_trigger": false
+  },
+  {
+    "query": "my typescript MCP server's tools aren't showing up in the mcp inspector - the tools/list handler returns 3 tools but the client sees none. jsonrpc over stdio, node 22",
+    "should_trigger": false
+  },
+  {
+    "query": "bump kotlin to 2.2.20 in gradle/libs.versions.toml in this repo and fix any multiplatform target config that breaks so ./gradlew assemble passes",
+    "should_trigger": false
+  },
+  {
+    "query": "the mkdocs site needs its java snippets restructured into content tabs next to the kotlin ones (=== \"Kotlin\" / === \"Java\" blocks) across the tutorial pages",
+    "should_trigger": false
+  },
+  {
+    "query": "our app depends on ai.koog:koog-agents and it's dragging in an older kotlinx-serialization-json than ktor wants - gradle keeps resolving the old one. how do I force the newer version without breaking runtime?",
+    "should_trigger": false
+  },
+  {
+    "query": "refactor our prompt library - the Claude system prompts are hardcoded strings in PromptTemplates.kt and I want them in versioned yaml files loaded at runtime with hot reload in dev",
+    "should_trigger": false
+  }
+]

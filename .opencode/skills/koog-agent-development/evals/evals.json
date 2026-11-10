@@ -1,0 +1,47 @@
+{
+  "skill_name": "koog-agent-development",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I'm building a Kotlin service with the koog framework that chat-streams responses token-by-token to the caller and also uses tools (a `GetWeatherTool` that returns a string). I need a graph-based agent: the LLM calls tools in a loop until it has a text answer, and the caller consumes streaming frames. Write the Kotlin code for the strategy, the tool, and the agent wiring. Assume OpenAI via simpleOpenAIExecutor and model OpenAIModels.Chat.GPT4o. Just produce the code and a short explanation, don't try to compile it.",
+      "expected_output": "Graph strategy using nodeLLMRequestStreaming + StreamFrame, nodeExecuteTools, nodeLLMSendToolResults, onToolCalls edge before onTextMessage edge, Tool subclass with suspend execute, toolRegistry builder, AIAgent wiring. Zero stale API names.",
+      "files": [],
+      "assertions": [
+        "Uses a koog streaming LLM node (nodeLLMRequestStreaming or documented streaming-node pattern), not a made-up streaming flag",
+        "Uses StreamFrame as the streaming event/frame type consumed by the caller",
+        "Registers an onToolCalls edge from the LLM node before the onTextMessage edge from that same node (first-match ordering)",
+        "Uses nodeExecuteTools and nodeLLMSendToolResults (or the canonical follow-up pattern) for the tool loop",
+        "GetWeatherTool extends Tool<Args, Result> (or SimpleTool) with @Serializable args and 'suspend fun execute'",
+        "Registers the tool via the toolRegistry builder DSL",
+        "Contains NONE of the stale/removed API names: streamTokens, StreamedContent, PersistentAIStreamAgent, onAlways, onConditional, withTools, startNode(), asMarkedUser, asAssistant, onCall"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Our koog graph agent (Kotlin, 1.3.x) has an `intent` subgraph that classifies incoming user messages and a `support` subgraph backed by 12 heavy tools (db_query, create_ticket, refund_ticket, ...). Problem: the intent-classification LLM call is given all 12 tools - it wastes tokens and sometimes tries to call one directly. How do I make the intent subgraph see no tools at all and the support subgraph see only its own tools? Also, one tool (refund_ticket) must be enabled per-request based on an env feature flag. Show the Kotlin.",
+      "expected_output": "ToolSelectionStrategy explanation (ALL/NONE/Tools/AutoSelectForTask), subgraph tools = overload, NONE for intent subgraph, llm.writeSession { tools = tools.filter ... } for per-request gating, restore-semantics explanation.",
+      "files": [],
+      "assertions": [
+        "Scopes tools per-subgraph via the subgraph tools = overload or ToolSelectionStrategy (ALL/NONE/Tools/AutoSelectForTask)",
+        "The intent/classifier subgraph gets zero tools (ToolSelectionStrategy.NONE or equivalent verified mechanism)",
+        "Per-request gating uses llm.writeSession { } with a tools assignment/filter, not a fabricated per-node tools parameter",
+        "Explains restore semantics: effective toolset applies for the subgraph duration then original context is restored (or registry-is-universe framing)",
+        "Contains no stale/removed API names as usage"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Two koog questions for my Kotlin project: (1) I want to write tests for my graph-based koog agent without hitting a real LLM - how do I mock the LLM answer and a tool call, and how do I assert my graph has a node called 'callLLM' inside a subgraph named 'analyze'? Show code. (2) My team wants resumable long-running agents with checkpointing, and someone proposed implementing the agent with functionalStrategy to keep it simple. What should they know?",
+      "expected_output": "agents-test DSL: getMockExecutor, mockLLMAnswer/mockLLMToolCall, withTesting(), assertSubgraphByName('analyze'), assertNodeByName('callLLM'), testXxx naming. Persistence: checkpoint/resume is graph-only; functional shares most feature hooks but exact resume is impossible - recommend graph or hybrid.",
+      "files": [],
+      "assertions": [
+        "Uses getMockExecutor (agents-test) to build the mocked prompt executor",
+        "Uses mockLLMAnswer and mockLLMToolCall for the LLM answer and tool-call mocks",
+        "Uses withTesting() with assertSubgraphByName(\"analyze\") and assertNodeByName(\"callLLM\")",
+        "Test functions are named testXxx without backticks",
+        "States that checkpointing/resume is NOT available for functional strategies (graph-only) rather than endorsing functionalStrategy for resumability",
+        "If it shows a Persistence install, uses the verified shape install(Persistence) { storage = ... }"
+      ]
+    }
+  ]
+}
