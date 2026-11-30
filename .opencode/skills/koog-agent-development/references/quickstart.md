@@ -1,4 +1,4 @@
-> Part of the `koog-agent-development` skill. Source-verified against koog 1.3.0. Paths like `docs/docs/...` or `examples/...` refer to the koog repository checkout (github.com/JetBrains/koog); this file is self-contained for answering questions and writing code.
+> Part of the `koog-agent-development` skill. Source-verified against koog 1.4.0. Paths like `docs/docs/...` or `examples/...` refer to the koog repository checkout (github.com/JetBrains/koog); this file is self-contained for answering questions and writing code.
 
 # Creating a Weather Search Agent with Functional Strategy in Koog
 
@@ -28,7 +28,7 @@ Add the Koog agents package to your project:
 
     ```kotlin title="build.gradle.kts"
     dependencies {
-        implementation("ai.koog:koog-agents:1.3.0")
+        implementation("ai.koog:koog-agents:1.4.0")
     }
     ```
 
@@ -36,7 +36,7 @@ Add the Koog agents package to your project:
 
     ```groovy title="build.gradle"
     dependencies {
-        implementation 'ai.koog:koog-agents:1.3.0'
+        implementation 'ai.koog:koog-agents:1.4.0'
     }
     ```
 
@@ -46,7 +46,7 @@ Add the Koog agents package to your project:
     <dependency>
         <groupId>ai.koog</groupId>
         <artifactId>koog-agents-jvm</artifactId>
-        <version>1.3.0</version>
+        <version>1.4.0</version>
     </dependency>
     ```
 

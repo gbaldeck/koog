@@ -1,4 +1,4 @@
-> Part of the `koog-agent-development` skill. Source-verified against koog 1.3.0. Paths like `docs/docs/...` or `examples/...` refer to the koog repository checkout (github.com/JetBrains/koog); this file is self-contained for answering questions and writing code.
+> Part of the `koog-agent-development` skill. Source-verified against koog 1.4.0. Paths like `docs/docs/...` or `examples/...` refer to the koog repository checkout (github.com/JetBrains/koog); this file is self-contained for answering questions and writing code.
 
 # Agent Streaming: A Deep Dive
 
@@ -279,8 +279,11 @@ from the actual implementations (`StreamFrame.kt`, `ContextualPromptExecutor.kt`
    `ReasoningComplete.content` (a `List<String>` — join it with `joinToString("")`).
 2. **The `End` frame carries no text.** It only has `finishReason` and `metaInfo`
    (`ResponseMetaInfo`: `timestamp`, `totalTokensCount`, `inputTokensCount`,
-   `outputTokensCount`, `modelId`). The final assistant message must be built from the
-   frames you buffered — e.g. `bufferedFrames.toMessageResponse()` — or taken from the
+   `outputTokensCount`, `modelId`, plus an optional `metadata` JSON object). Since 1.4.0,
+   Gemini fills `metadata` with `thoughtsTokenCount` (and `cachedContentTokenCount`, added in
+   1.3.0) on both streaming and non-streaming paths — read them there if you price reasoning
+   or cache-hit tokens separately in your UI. The final assistant message must be built from
+   the frames you buffered — e.g. `bufferedFrames.toMessageResponse()` — or taken from the
    return value of `agent.run()`.
 3. **The hooks fire once per streaming LLM *request*, not once per `agent.run()`.** In a
    tool loop (`nodeLLMRequestStreaming` → `executeTools` → `nodeLLMSendToolResultsStreaming`)
@@ -502,6 +505,14 @@ fun createStreamingAgent(
 ```
 
 Clients consume this via `fetch` with `response.body.getReader()` or an SSE library.
+
+> **SSE framing note (1.4.0, #2292):** the SSE spec requires every line of an event to carry
+> its own `data:` prefix — a chunk containing `\n` must be written as one `data: <line>` field
+> per line, terminated by a blank line, or spec-compliant clients drop text after the embedded
+> newline. This was fixed in koog's Bedrock AgentCore runtime helpers (`respondTextStream` /
+> `respondInvocationText` in `koog-bedrock-agentcore-runtime`); the raw `respondOutputStream`
+> endpoint shown above was never affected, but if you hand-roll SSE framing, split chunks on
+> `\r\n` / `\r` / `\n` yourself.
 
 ---
 
@@ -965,6 +976,8 @@ See Section 6 above.
 | UI doesn't update | Not using `StateFlow` / `collectAsState` | Ensure ViewModel state is a `MutableStateFlow` collected in Compose |
 | Markdown rendering flickers | Re-rendering entire document on each delta | Use incremental rendering or debounce updates |
 | `IncompleteStreamException` | Connection dropped mid-stream | Catch the exception and show a partial response with a warning |
+| Client drops text after a newline in an SSE chunk | Chunk written as one `data:` field despite embedded `\n` (SSE spec violation) | Emit one `data: <line>` field per line (fixed in koog's AgentCore runtime helpers since 1.4.0; see §5) |
+| Gemini cost looks wrong (thinking tokens billed as output) | Ignoring `ResponseMetaInfo.metadata` | Read `thoughtsTokenCount` / `cachedContentTokenCount` from `metadata` (see §4, rule 2) |
 
 ---
 

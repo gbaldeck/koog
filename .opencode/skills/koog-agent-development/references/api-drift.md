@@ -1,4 +1,41 @@
-> Part of the `koog-agent-development` skill. Source-verified against koog 1.3.0. Paths like `docs/docs/...` or `examples/...` refer to the koog repository checkout (github.com/JetBrains/koog); this file is self-contained for answering questions and writing code.
+> Part of the `koog-agent-development` skill. Source-verified against koog 1.4.0. Paths like `docs/docs/...` or `examples/...` refer to the koog repository checkout (github.com/JetBrains/koog); this file is self-contained for answering questions and writing code.
+
+# Koog 1.4.0 — What Changed
+
+Koog **1.4.0** was published on 27 November 2026. One breaking change (Exposed 1.6.0, §B); everything else corrects broken behavior or adds data. Bump coordinates to `ai.koog:koog-agents:1.4.0`.
+
+## A. Tracing and observability overhaul (#2298, #2303, #2227/#2340)
+
+- `addLangfuseExporter()` (on `OpenTelemetryConfig`) now sends `x-langfuse-ingestion-version: 4`, so traces use the Langfuse v4 observations-first data model. Parameters are `langfuseUrl`, `langfusePublicKey`, `langfuseSecretKey`, `timeout`, `traceAttributes` — keys default to `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` env vars, URL to `LANGFUSE_HOST` or `https://cloud.langfuse.com`. Use `addLangfuseSpanAdapter()` for reshaping only.
+- Langfuse span attributes: input history and response are single `gen_ai.prompt` / `gen_ai.completion` **JSON arrays** (OpenAI message shape) — the old indexed attributes (`gen_ai.prompt.0…`) are gone; all parts and all parallel tool results survive. `gen_ai.conversation.id` on `create_agent` / `execute_tool` spans enables session filtering; `koog.node.input`/`output` map to `langfuse.observation.input`/`output`; run input/output are copied onto the root `create_agent` observation.
+- The `invoke_agent` span now reports the **live conversation and real token usage** (previously it echoed the configured prompt with zero usage). With `setShutdownOnAgentClose(true)`, `closeSdks()` **flushes** the batch processor before shutdown — set it in short-lived processes or final spans are lost.
+- Google client puts `thoughtsTokenCount` (and 1.3.0's `cachedContentTokenCount`) into `ResponseMetaInfo.metadata` (streaming + non-streaming); Langfuse maps them to `langfuse.observation.usage_details`. `ResponseMetaInfo` fields: `timestamp`, `totalTokensCount`, `inputTokensCount`, `outputTokensCount`, `modelId`, `metadata: JsonObject?`.
+
+## B. BREAKING — Exposed 1.6.0 (#2321)
+
+`agents-features-sql` and `agents-features-chat-memory-sql` now expose **Exposed 1.x** types (fixes CVE-2026-108474). Affected only if you touch the Exposed-typed surface (pass a `Database` to a provider, implement `ExposedPersistenceFilter`, subclass `CheckpointsTable` / `ChatHistoryTable`):
+
+| Old (Exposed 0.x) | New (Exposed 1.6.0) |
+|---|---|
+| `org.jetbrains.exposed.sql.Database` | `org.jetbrains.exposed.v1.jdbc.Database` |
+| `org.jetbrains.exposed.sql.Table` | `org.jetbrains.exposed.v1.core.Table` |
+| `org.jetbrains.exposed.sql.*` | `org.jetbrains.exposed.v1.core.*` / `…v1.jdbc.*` |
+
+`SqlExpressionBuilder` member operators (`eq`, `less`, `greaterEq`, `isNotNull`, `like`, `and`, `or`) are now top-level functions. The graph `Persistence` feature (snapshot module) is **not** affected.
+
+## C. Missing-tools part ordering (#2318)
+
+`MissingToolsConversionStrategy.Missing` (the default for `AIAgentConfig.missingToolsConversionStrategy`) now emits `Message.User(parts = [Tool.Result(present), Text(converted-missing)])` — present tool results **before** converted text. Before, an unregistered tool called in parallel made Anthropic (direct or via Bedrock Converse) reject the whole request. No API change.
+
+## D. Bedrock Converse fixes (#2316)
+
+String tool args (`"1917"`) stay strings on history replay (were converted to numbers and rejected); `BedrockConverseParams.requestMetadata` actually reaches `ConverseRequest`/`ConverseStreamRequest`; nested object tool params keep `required` / `additionalProperties` in the schema.
+
+## E. Bedrock AgentCore runtime SSE (#2292) and housekeeping
+
+`respondTextStream` / `respondInvocationText` (koog-bedrock-agentcore-runtime) now write one `data:` field per line of a chunk (SSE spec). #2333 (Dokka/CI) has no user impact.
+
+---
 
 # Koog 1.3.0 — What Changed
 

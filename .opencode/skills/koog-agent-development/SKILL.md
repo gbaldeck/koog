@@ -2,7 +2,7 @@
 name: koog-agent-development
 description: >
   Deep, source-verified reference for building AI agents with the Koog Kotlin
-  framework (ai.koog, ~1.3.x) — strategies (graph, functional, planner, basic),
+  framework (ai.koog, ~1.4.x) — strategies (graph, functional, planner, basic),
   tools and ToolRegistry, streaming (StreamFrame), subgraphs and sub-agents,
   agents-as-tools, features (memory, tracing, persistence/checkpoints),
   structured output, MCP integration, and the testing/mocking DSLs. Use this
@@ -15,7 +15,7 @@ description: >
   Kotlin and asks about koog vs alternatives.
 ---
 
-# Koog Agent Development (koog ~1.3.x)
+# Koog Agent Development (koog ~1.4.x)
 
 Koog is JetBrains' Kotlin multiplatform framework for AI agents: type-safe
 tools, graph-based workflows, streaming, and provider-agnostic LLM access
@@ -26,7 +26,8 @@ tools, graph-based workflows, streaming, and provider-agnostic LLM access
 Koog's public API changed substantially through the 1.x line, and many blog
 posts (and model training data) contain API names that **no longer exist or
 never existed**. The references in this skill were verified against koog
-1.3.0 source. Treat them as ground truth over memory:
+1.3.0 source and re-checked against 1.4.0 (see `references/api-drift.md`).
+Treat them as ground truth over memory:
 
 - If your recollection of a koog API differs from a reference file, the
   reference file wins.
@@ -38,7 +39,7 @@ never existed**. The references in this skill were verified against koog
 
 ```kotlin
 // build.gradle.kts — umbrella artifact pulls in core + tools + features
-implementation("ai.koog:koog-agents:1.3.0")
+implementation("ai.koog:koog-agents:1.4.0")
 ```
 
 Requires JDK 17+, Kotlin 2.2.0+. JVM and JS targets (some modules multiplatform).
@@ -171,7 +172,7 @@ refer to the koog repo checkout, not this project.
 | `references/streaming.md` | `StreamFrame` anatomy, streaming nodes, event lifecycle, SSE via Ktor, Compose frontend, reasoning-model streaming |
 | `references/subagents.md` | Subgraphs vs agents-as-tools vs `subgraphWithTask` with a full worked example, streaming through the hierarchy, decision matrix |
 | `references/testing.md` | `getMockExecutor` LLM mocks, tool mocks (`alwaysReturns`, argument matching), graph/edge/node structure-testing DSLs, streaming tests |
-| `references/api-drift.md` | What changed in 1.3.0 (ready-made model definitions, cache token counts, Langfuse tracing attributes, AgentCore SSE) |
+| `references/api-drift.md` | What changed in 1.3.0 and 1.4.0 (ready-made model definitions, cache/thinking token counts, Langfuse v4 tracing attributes, missing-tools part ordering, Exposed 1.6.0 breaking upgrade, Bedrock Converse fixes, AgentCore SSE) |
 
 ## Answering-code questions: workflow
 

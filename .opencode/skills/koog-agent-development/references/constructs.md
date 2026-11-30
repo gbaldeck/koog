@@ -1,4 +1,4 @@
-> Part of the `koog-agent-development` skill. Source-verified against koog 1.3.0. Paths like `docs/docs/...` or `examples/...` refer to the koog repository checkout (github.com/JetBrains/koog); this file is self-contained for answering questions and writing code.
+> Part of the `koog-agent-development` skill. Source-verified against koog 1.4.0. Paths like `docs/docs/...` or `examples/...` refer to the koog repository checkout (github.com/JetBrains/koog); this file is self-contained for answering questions and writing code.
 
 # Koog Constructs: Complete Reference
 
@@ -553,11 +553,38 @@ val agent = AIAgent.builder()
     .llmModel(model)
     .build() {
         install(OpenTelemetry) {
-            tracerProvider = tracerProvider
-            attributes = listOf(CommonAttributes.AgentId, GenAIAttributes.Operation, KoogAttributes.RunId)
+            setServiceInfo("my-agent-service", "1.0.0")
+            addSpanExporter(mySpanExporter)          // or addLangfuseExporter(), see below
+            setShutdownOnAgentClose(true)            // flush + shut down the SDK when the agent closes
         }
     }
 ```
+
+Key configuration methods (on `OpenTelemetryConfig`): `setServiceInfo`, `addSpanExporter`,
+`addSpanProcessor { }`, `addSpanAdapter`, `addResourceAttributes`, `setVerbose`, `setSdk`,
+`setShutdownOnAgentClose`.
+
+**Langfuse integration.** `addLangfuseExporter()` bundles an OTLP/JSON exporter plus the
+Langfuse span adapter; keys default to the `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` env
+vars and the URL to `LANGFUSE_HOST` (or `https://cloud.langfuse.com`). As of koog 1.4.0 every
+request carries `x-langfuse-ingestion-version: 4`, so traces land on Langfuse's v4
+observations-first path; `gen_ai.conversation.id` on `create_agent`/`execute_tool` spans enables
+session filtering, and node payloads appear as `langfuse.observation.input` / `...output`.
+Use `addLangfuseSpanAdapter()` alone when you only want the span reshaping (tests, non-cloud
+exporters).
+
+```kotlin
+install(OpenTelemetry) {
+    addLangfuseExporter()
+    setShutdownOnAgentClose(true)  // since 1.4.0, shutdown flushes the batch processor,
+                                   // so final create_agent / invoke_agent spans survive
+}
+```
+
+With `setShutdownOnAgentClose(true)`, `closeSdks()` flushes the batch span processor before
+shutdown (1.4.0 fix), so short-lived processes no longer lose their final spans. The
+`invoke_agent` span reports the live conversation and real token usage.
+See `api-drift.md` for the full 1.4.0 tracing changes.
 
 ### 8.4 EventHandler
 

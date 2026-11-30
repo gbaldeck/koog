@@ -71,6 +71,8 @@ Fixed: reasoning parts that carry no content are skipped, and `finish_reason` is
 
 ## 4. Langfuse tracing: every message part is now shown (#2298)
 
+> **Note:** this fix was merged after the 1.3.0 release and **first shipped in koog 1.4.0**. See `release-1.4.0-changes.md` §1 for the full 1.4.0 tracing picture (Langfuse v4 ingestion, token mapping).
+
 The biggest behavioral change in this set. `LangfuseSpanAdapter` previously lost message parts on their way to Langfuse:
 
 | Response shape | Models affected | What Langfuse showed before |
@@ -107,6 +109,8 @@ If you built dashboards or queries against the old indexed attributes, migrate t
 ---
 
 ## 5. Bedrock AgentCore (Ktor) runtime: spec-compliant SSE framing (#2292)
+
+> **Note:** like §4, this fix was merged after the 1.3.0 release and **first shipped in koog 1.4.0** (see `release-1.4.0-changes.md` §5).
 
 In `koog-bedrock-agentcore-runtime`, `respondTextStream` and one-shot `respondInvocationText` (with `Accept: text/event-stream`) wrote each chunk as a single `data: $chunk\n\n` event. Per the SSE spec, every *line* of an event needs its own `data:` prefix — so spec-compliant clients dropped text after an embedded newline, and a `\n\n` inside a chunk ended the event early.
 
