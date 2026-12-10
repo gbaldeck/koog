@@ -5,14 +5,16 @@ description: >
   framework (ai.koog, ~1.4.x) — strategies (graph, functional, planner, basic),
   tools and ToolRegistry, streaming (StreamFrame), subgraphs and sub-agents,
   agents-as-tools, features (memory, tracing, persistence/checkpoints),
-  structured output, MCP integration, and the testing/mocking DSLs. Use this
-  skill whenever the user mentions koog, Koog, `AIAgent`, `AIAgentService`,
-  `strategy { }`, `functionalStrategy`, `ToolRegistry`, `StreamFrame`, koog
-  providers/executors, or asks to write, review, explain, or debug any Kotlin
-  code that uses koog — even for questions that seem simple, because koog's API
-  changed recently and an agent's training data very likely contains stale or
-  invented koog APIs. Also use when the user is choosing an agent framework for
-  Kotlin and asks about koog vs alternatives.
+  conversation history and compression/compaction (TLDR, token limits,
+  `replaceHistoryWithTLDR`, `nodeLLMCompressHistory`, `HistoryCompressionStrategy`),
+  structured output, MCP, and the testing/mocking DSLs. Use this skill whenever
+  the user mentions koog, Koog, `AIAgent`, `AIAgentService`, `strategy { }`,
+  `functionalStrategy`, `ToolRegistry`, `StreamFrame`, koog providers/executors,
+  context overflow or token budgets in koog, or asks to write, review, explain,
+  or debug any Kotlin code that uses koog — even simple questions, because
+  koog's API changed recently and training data very likely contains stale or
+  invented koog APIs. Also use when choosing a Kotlin agent framework
+  (koog vs alternatives).
 ---
 
 # Koog Agent Development (koog ~1.4.x)
@@ -76,6 +78,24 @@ be approximated for functional strategies. The feature installs as
 
 Full comparison with a worked workout-app example: `references/subagents.md`.
 
+## Conversation history & compression
+
+History = `session.prompt.messages`; compaction = rewriting it. The framework's
+built-in TLDR compaction preserves system messages, the first user message, and
+memory messages, and re-appends trailing tool calls — but only via the
+strategy-based APIs. Verify the exact invariants and all API shapes in
+`references/history-and-compression.md` before writing compaction code.
+
+| Need | Use |
+|---|---|
+| Auto-compact long tool loops | `singleRunStrategyWithHistoryCompression(HistoryCompressionConfig(isHistoryTooBig, strategy, retrievalModel))` (package `ai.koog.agents.ext.agent`, in agents-core) |
+| Compact between subgraph phases / after tool execution | `nodeLLMCompressHistory<T>(strategy, retrievalModel, preserveMemory)` — pass-through node `T -> T` |
+| Compact inside a custom node / functional strategy | `llm.writeSession { replaceHistoryWithTLDR(strategy, preserveMemory) }` |
+| Summarize everything (default) | `HistoryCompressionStrategy.WholeHistory`; use `WholeHistoryMultipleSystemMessages` when many system messages accumulate |
+| Keep only recent context | `HistoryCompressionStrategy.FromLastNMessages(n)` / `FromTimestamp(ts)`; per-phase progress: `Chunked(size)` |
+| Preserve specific facts, not prose | `FactRetrievalHistoryCompressionStrategy(vararg Concept(...), fallback = WholeHistory)` — 1 structured LLM call per concept; default fallback `NoCompression` means history may NOT shrink |
+| Trim without an LLM call | `llm.writeSession { leaveLastNMessages(n) }` / `dropLastNMessages(n)` / `leaveMessagesFromTimestamp(ts)` / `clearHistory()` — no tool-call sanity checks; manual cuts can orphan a pending tool call |
+
 ## Top gotchas (these cause most broken koog code)
 
 1. **Edge order matters — first match wins.** Register conditional edges
@@ -100,6 +120,16 @@ Full comparison with a worked workout-app example: `references/subagents.md`.
    through event handlers; collect them into a message with
    `transform { toList().toMessageResponse() }` when a node must emit a full
    response.
+9. **Never send a user message after an unresolved assistant tool call** —
+   providers reject it. This bites hand-rolled history trimming
+   (`leaveLastNMessages`/`clearHistory` don't check) and custom compression;
+   built-in TLDR strategies handle it via `dropTrailingToolCalls()` and by
+   re-appending trailing tool calls. Correct placement for compaction in a tool
+   loop is **between `nodeExecuteTools` and `nodeLLMSendToolResults`**.
+10. **Compression costs extra LLM calls and breaks prompt caches** — 1 call for
+    `WholeHistory`, ceil(n/chunk) for `Chunked`, 1 per concept for
+    `FactRetrieval` (whose default fallback `NoCompression` silently doesn't
+    shrink history — pass `fallback = WholeHistory` when size matters).
 
 ### Stale/never-existed names → current equivalents
 
@@ -172,6 +202,7 @@ refer to the koog repo checkout, not this project.
 | `references/streaming.md` | `StreamFrame` anatomy, streaming nodes, event lifecycle, SSE via Ktor, Compose frontend, reasoning-model streaming |
 | `references/subagents.md` | Subgraphs vs agents-as-tools vs `subgraphWithTask` with a full worked example, streaming through the hierarchy, decision matrix |
 | `references/testing.md` | `getMockExecutor` LLM mocks, tool mocks (`alwaysReturns`, argument matching), graph/edge/node structure-testing DSLs, streaming tests |
+| `references/history-and-compression.md` | Conversation history model, read/write LLM sessions and manual history APIs (`appendPrompt`/`rewritePrompt`/`leaveLastNMessages`/…), `replaceHistoryWithTLDR`, `nodeLLMCompressHistory`, every `HistoryCompressionStrategy` incl. `FactRetrieval`/`Concept`/`FactType`, `singleRunStrategyWithHistoryCompression`, token-trigger patterns, persistence/memory/cache interactions, compaction testing |
 | `references/api-drift.md` | What changed in 1.3.0 and 1.4.0 (ready-made model definitions, cache/thinking token counts, Langfuse v4 tracing attributes, missing-tools part ordering, Exposed 1.6.0 breaking upgrade, Bedrock Converse fixes, AgentCore SSE) |
 
 ## Answering-code questions: workflow

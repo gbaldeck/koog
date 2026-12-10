@@ -42,6 +42,36 @@
         "States that checkpointing/resume is NOT available for functional strategies (graph-only) rather than endorsing functionalStrategy for resumability",
         "If it shows a Persistence install, uses the verified shape install(Persistence) { storage = ... }"
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Our koog Kotlin agent (ai.koog 1.4.x) runs a long tools loop and keeps hitting the model's context limit after roughly 60-80 messages. I want automatic history compaction in the graph strategy: when the message history exceeds 80 messages, compact it into a TLDR using a cheap model (OpenAIModels.GPT4oMini), and the loop must keep working correctly afterwards - the tool results already computed in that round must not get lost: after compaction we still send them to the LLM and continue the loop. Write the Kotlin graph code. Separately, my PM says for our handoff phase only two things need to survive compaction: the user's preferences (multiple facts) and whether the initial issue was resolved (single answer). Is there a built-in that does exactly that? And what happens if it finds none of those facts - does the history still shrink?",
+      "expected_output": "Graph with nodeLLMCompressHistory between nodeExecuteTools and nodeLLMSendToolResults gated by onCondition checking prompt.messages.size via llm.readSession, compress edge before fallback edge, retrievalModel = cheap model, pass-through T=ReceivedToolResults, WholeHistory strategy; FactRetrieval/FactRetrievalHistoryCompressionStrategy with Concept(keyword, description, factType = FactType.MULTIPLE/SINGLE); warning that default fallback is NoCompression so history may not shrink, recommend fallback = WholeHistory. No stale names.",
+      "files": [],
+      "assertions": [
+        "Places the compaction node between the tool-execution node and the send-tool-results node so already-computed tool results still reach the LLM",
+        "Uses nodeLLMCompressHistory (or llm.writeSession { replaceHistoryWithTLDR(...) } inside a custom node) with an onCondition edge based on a history-size check via llm.readSession, compress edge registered before the fallback edge",
+        "Uses a valid built-in strategy name (HistoryCompressionStrategy.WholeHistory etc.); never invents members like LastN or FactsOnly",
+        "Uses retrievalModel (or a documented model-swap) to run the summarization with the cheap model",
+        "Treats the compression node as pass-through (input type carried to the next node, e.g. ReceivedToolResults), not as a node emitting a new payload type",
+        "Answers the second question with FactRetrievalHistoryCompressionStrategy/HistoryCompressionStrategy.FactRetrieval using Concept(keyword, description, factType = FactType.MULTIPLE / FactType.SINGLE)",
+        "States that FactRetrieval's default fallback is NoCompression so history may NOT shrink when no facts are found, and suggests a TLDR fallback (e.g. WholeHistory) when shrinkage matters",
+        "Contains NONE of the stale/removed API names as usage: streamTokens, StreamedContent, PersistentAIStreamAgent, onAlways, onConditional, withTools, asMarkedUser, asAssistant, onCall"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Two koog history questions, Kotlin, ai.koog 1.4.x. (1) In a custom graph node I want a cheap trim of the conversation before the next LLM call - NO extra LLM request, just keep the last 20 messages. What exactly do I call inside the node, and what's the danger if the last assistant message contains a tool call whose results were never sent back? (2) I also want the conversation to survive across process restarts, one stored conversation per user - do I have to serialize the prompt myself, or is there something built in? And how does that relate to checkpoints/Persistence - can they substitute for it?",
+      "expected_output": "llm.writeSession { leaveLastNMessages(20) } (preserveSystemMessages default true; alternatives dropLastNMessages / prompt.withMessages); danger = orphaned tool call -> provider rejects next request; mitigations dropTrailingToolCalls() or built-in TLDR strategies that re-append trailing tool calls; clearHistory also drops system messages. Across-restart: ChatMemory feature (install(ChatMemory) { }) keyed by sessionId, loads/stores prompt messages around strategy; Persistence checkpoints are graph-only and resume a crashed run, not multi-turn chat; crash caveat for ChatMemory storage.",
+      "files": [],
+      "assertions": [
+        "Uses llm.writeSession { } with a real manual-history API (leaveLastNMessages / dropLastNMessages / prompt.withMessages via rewritePrompt), not an invented method",
+        "Explains the orphaned-tool-call danger: trimming can leave an assistant tool call without its tool result and the next request fails (provider-side tool-call pairing rule)",
+        "Mentions dropTrailingToolCalls() or the fact that built-in TLDR compression strategies preserve/re-append trailing tool calls as the safe pattern",
+        "For cross-restart conversations recommends the ChatMemory feature (install(ChatMemory) { ... }, history keyed per session id) rather than hand-rolling prompt serialization as the primary answer",
+        "Distinguishes persistence/checkpoints (graph-only, resumes an interrupted run) from cross-run conversation memory, and does not claim checkpoints provide multi-turn history for functional agents",
+        "Contains NONE of the stale/removed API names as usage: streamTokens, StreamedContent, PersistentAIStreamAgent, onAlways, onConditional, withTools, asMarkedUser, asAssistant, onCall"
+      ]
     }
   ]
 }

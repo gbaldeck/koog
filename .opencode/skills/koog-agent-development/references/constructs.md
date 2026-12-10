@@ -263,12 +263,19 @@ Optional params: `moderatingModel`, `includeCurrentPrompt`.
 ### 4.7 History Compression — nodeLLMCompressHistory()
 
 ```kotlin
-val compress by nodeLLMCompressHistory<String>(
-    strategy = HistoryCompressionStrategy.WholeHistory,  // or LastN, FactsOnly
-    retrievalModel = cheaperModel,
+val compress by nodeLLMCompressHistory<String>(   // pass-through node: T -> T
+    strategy = HistoryCompressionStrategy.WholeHistory,
+    // valid members: NoCompression, WholeHistory, WholeHistoryMultipleSystemMessages,
+    // FromLastNMessages(n), FromTimestamp(ts), Chunked(size), FactRetrieval(vararg Concept(...))
+    // (there is no "LastN"/"FactsOnly")
+    retrievalModel = cheaperModel,   // model used for the TLDR/fact-extraction calls only
     preserveMemory = true
 )
 ```
+
+See `references/history-and-compression.md` for all strategy semantics,
+`replaceHistoryWithTLDR` from custom nodes, `singleRunStrategyWithHistoryCompression`,
+manual history-edit APIs, and tool-call safety around compaction.
 
 ### 4.8 Tool Execution Nodes
 
